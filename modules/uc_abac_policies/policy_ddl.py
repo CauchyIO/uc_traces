@@ -387,7 +387,16 @@ def verify(api, q):
             "match": alias_ok,
         }
         drift += [f"policy {name}: {field} differs" for field, ok in checks.items() if not ok]
+    own_tags = set(bundle["column_tags"]) | {t.split("'")[1] for p in policies.values() for t in [p["when"]] if "'" in t}
     for name in sorted(n for n in seen if n):
+        extra = seen[name]
+        sec_type = (extra.get("on_securable_type") or "SCHEMA").upper()
+        sec_name = (extra.get("on_securable_fullname") or schema_full).lower()
+        when_tags = set(re.findall(r"has_tag(?:_value)?\s*\(\s*'([^']+)'", extra.get("when_condition") or ""))
+        match_tags = {t for m in (extra.get("match_columns") or []) for t in re.findall(r"has_tag(?:_value)?\s*\(\s*'([^']+)'", m.get("condition") or "")}
+        gated_tags = when_tags | match_tags
+        if (sec_type != "SCHEMA" or sec_name != schema_full.lower()) and gated_tags and gated_tags.isdisjoint(own_tags):
+            continue
         drift.append(f"policy {name}: not owned by this deployment but in scope of {schema_full}; "
                      "one effective filter/mask per table and column cannot be guaranteed")
     st = Statements(api, bundle["warehouse_id"])

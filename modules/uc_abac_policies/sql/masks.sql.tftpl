@@ -70,50 +70,15 @@ END
 -- statement: function_mask_attributes
 CREATE OR REPLACE FUNCTION ${governance_schema}.mask_attributes(v VARIANT)
 RETURNS VARIANT
-COMMENT 'uc_traces mask for attribute VARIANTs: classified keys only, payload keys replaced for coaches.'
+COMMENT 'uc_traces mask for attribute VARIANTs: allowlisted keys only; payload keys replaced for coaches.'
 RETURN CASE
   WHEN v IS NULL OR ${governance_schema}.audience() = 'admin' THEN v
   WHEN ${governance_schema}.audience() = 'coach' THEN parse_json(to_json(transform_values(
     map_filter(from_json(to_json(v), 'MAP<STRING,STRING>'), (k, x) -> array_contains(${attribute_allowlist}, k)),
-    (k, x) -> CASE
-      WHEN array_contains(${payload_attribute_keys}, k) THEN '[MASKED FOR COACHING]'
-      WHEN x IS NULL THEN NULL
-      WHEN x RLIKE r'(?i)-----BEGIN [^-\r\n]*PRIVATE KEY-----|\\(?:u[0-9a-f]{4}|x[0-9a-f]{2})' THEN '[REDACTED ENCODED OR KEY MATERIAL]'
-      WHEN x RLIKE r'[\r\n]|\\[\x22nrt\\]' AND x RLIKE r'(?i)bearer|password|passwd|\bpwd\b|client[-_]?secret|api[-_]?key|access[-_]?token|refresh[-_]?token|secret[-_]?key|private[-_]?key|authorization|\b[a-z_][a-z0-9_]*[ \t]*=' THEN '[REDACTED CREDENTIAL-BEARING FIELD]'
-      ELSE regexp_replace(
-        regexp_replace(
-          regexp_replace(
-            regexp_replace(
-              regexp_replace(
-                x,
-                r'(?im)(?:\b(?:password|passwd|pwd|client[-_]?secret|api[-_]?key|access[-_]?token|refresh[-_]?token|secret[-_]?key|private[-_]?key|authorization)\b[\x22\x27]?[ \t]*[:=]|\b[a-z_][a-z0-9_]*[ \t]*=)[^\r\n]*',
-                '[REDACTED ASSIGNMENT]'),
-              r'(?i)\bbearer[ \t]+[a-z0-9._~+/=-]+',
-              'Bearer [REDACTED]'),
-            r'(?i)\b(?:dapi[0-9a-f]{16,}|sk-[a-z0-9_-]{10,}|gh[pousr]_[a-z0-9_]{10,}|github_pat_[a-z0-9_]{10,}|xox[baprs]-[a-z0-9-]{8,}|(?:AKIA|ASIA)[a-z0-9]{16})\b',
-            '[REDACTED TOKEN]'),
-          r'(?i)(?:/(?:users|home)/|/root/|~/|[a-z]:[\\/]+users[\\/]+)[^\r\n\x22\x27,;)}\]]+',
-          '[HOME_PATH]'),
-        r'(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b',
-        '[EMAIL]')
-    END)))
-  ELSE parse_json(to_json(transform_values(
-    map_filter(from_json(to_json(v), 'MAP<STRING,STRING>'), (k, x) -> array_contains(${attribute_allowlist}, k)),
-    (k, x) -> CASE
-      WHEN x IS NULL THEN NULL
-      WHEN x RLIKE r'(?i)-----BEGIN [^-\r\n]*PRIVATE KEY-----|\\(?:u[0-9a-f]{4}|x[0-9a-f]{2})' THEN '[REDACTED ENCODED OR KEY MATERIAL]'
-      WHEN x RLIKE r'[\r\n]|\\[\x22nrt\\]' AND x RLIKE r'(?i)bearer|password|passwd|\bpwd\b|client[-_]?secret|api[-_]?key|access[-_]?token|refresh[-_]?token|secret[-_]?key|private[-_]?key|authorization|\b[a-z_][a-z0-9_]*[ \t]*=' THEN '[REDACTED CREDENTIAL-BEARING FIELD]'
-      ELSE regexp_replace(
-        regexp_replace(
-          regexp_replace(
-            x,
-            r'(?im)(?:\b(?:password|passwd|pwd|client[-_]?secret|api[-_]?key|access[-_]?token|refresh[-_]?token|secret[-_]?key|private[-_]?key|authorization)\b[\x22\x27]?[ \t]*[:=]|\b[a-z_][a-z0-9_]*[ \t]*=)[^\r\n]*',
-            '[REDACTED ASSIGNMENT]'),
-          r'(?i)\bbearer[ \t]+[a-z0-9._~+/=-]+',
-          'Bearer [REDACTED]'),
-        r'(?i)\b(?:dapi[0-9a-f]{16,}|sk-[a-z0-9_-]{10,}|gh[pousr]_[a-z0-9_]{10,}|github_pat_[a-z0-9_]{10,}|xox[baprs]-[a-z0-9-]{8,}|(?:AKIA|ASIA)[a-z0-9]{16})\b',
-        '[REDACTED TOKEN]')
-    END)))
+    (k, x) -> CASE WHEN array_contains(${payload_attribute_keys}, k) THEN '[MASKED FOR COACHING]' ELSE x END)))
+  ELSE parse_json(to_json(map_filter(
+    from_json(to_json(v), 'MAP<STRING,STRING>'),
+    (k, x) -> array_contains(${attribute_allowlist}, k))))
 END
 
 -- statement: function_mask_log_body
@@ -129,41 +94,19 @@ END
 -- statement: function_mask_events
 CREATE OR REPLACE FUNCTION ${governance_schema}.mask_events(v ${events_type})
 RETURNS ${events_type}
-COMMENT 'uc_traces mask for span events.'
+COMMENT 'uc_traces mask for span events: admin only.'
 RETURN CASE
   WHEN v IS NULL OR ${governance_schema}.audience() = 'admin' THEN v
-  WHEN ${governance_schema}.audience() = 'coach' THEN transform(v, e -> named_struct(
-    'time_unix_nano', e.time_unix_nano,
-    'name', regexp_replace(regexp_replace(e.name, r'(?i)(?:/(?:users|home)/|/root/|~/|[a-z]:[\\/]+users[\\/]+)[^\r\n\x22\x27,;)}\]]+', '[HOME_PATH]'), r'(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b', '[EMAIL]'),
-    'attributes', CAST('[MASKED FOR COACHING]' AS VARIANT),
-    'dropped_attributes_count', e.dropped_attributes_count))
-  ELSE transform(v, e -> named_struct(
-    'time_unix_nano', e.time_unix_nano,
-    'name', e.name,
-    'attributes', parse_json(to_json(map_filter(from_json(to_json(e.attributes), 'MAP<STRING,STRING>'), (k, x) -> array_contains(${attribute_allowlist}, k)))),
-    'dropped_attributes_count', e.dropped_attributes_count))
+  ELSE CAST(NULL AS ${events_type})
 END
 
 -- statement: function_mask_links
 CREATE OR REPLACE FUNCTION ${governance_schema}.mask_links(v ${links_type})
 RETURNS ${links_type}
-COMMENT 'uc_traces mask for span links.'
+COMMENT 'uc_traces mask for span links: admin only.'
 RETURN CASE
   WHEN v IS NULL OR ${governance_schema}.audience() = 'admin' THEN v
-  WHEN ${governance_schema}.audience() = 'coach' THEN transform(v, l -> named_struct(
-    'trace_id', l.trace_id,
-    'span_id', l.span_id,
-    'trace_state', '[MASKED FOR COACHING]',
-    'attributes', CAST('[MASKED FOR COACHING]' AS VARIANT),
-    'dropped_attributes_count', l.dropped_attributes_count,
-    'flags', l.flags))
-  ELSE transform(v, l -> named_struct(
-    'trace_id', l.trace_id,
-    'span_id', l.span_id,
-    'trace_state', l.trace_state,
-    'attributes', parse_json(to_json(map_filter(from_json(to_json(l.attributes), 'MAP<STRING,STRING>'), (k, x) -> array_contains(${attribute_allowlist}, k)))),
-    'dropped_attributes_count', l.dropped_attributes_count,
-    'flags', l.flags))
+  ELSE CAST(NULL AS ${links_type})
 END
 
 -- statement: function_mask_status
