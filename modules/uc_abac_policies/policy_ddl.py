@@ -342,7 +342,7 @@ def expected_objects(bundle):
 def _list_policies(api, schema_full):
     out, token = [], None
     while True:
-        query = {"include_inherited": "true"}
+        query = {"include_inherited": "false"}
         if token:
             query["page_token"] = token
         page = api.call("get", f"/api/2.1/unity-catalog/policies/SCHEMA/{quote(schema_full, safe='')}?{urlencode(query)}")
