@@ -21,7 +21,9 @@ import re
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+_HERE = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
 import trace_contract as tc  # noqa: E402
 
 # --- The Zerobus OTLP v2 columns, exactly as modules/uc_otel_tables declares them (a test pins the two) ---
@@ -435,4 +437,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    rc = main()
+    if rc:
+        sys.exit(rc)
