@@ -1,0 +1,162 @@
+-- Classifiers, scrubbers and the type-correct column masks of the Zerobus OTLP v2 tables.
+--
+-- Every mask returns a valid value of its column's type and branches on audience() only:
+--   admin  the original value;
+--   coach  payload attribute keys and log bodies become '[MASKED FOR COACHING]', home paths and e-mail
+--          addresses are redacted, inline credentials are scrubbed;
+--   owner  inline credentials are scrubbed (the row filter already narrowed an owner to their own traces).
+-- Attribute VARIANTs are rebuilt from the coverage profile's key allowlist, so a key nobody classified is
+-- withheld from every non-admin. The regular expressions equal scripts/trace_contract.py (parity-tested).
+
+-- statement: function_classify_compartment
+CREATE OR REPLACE FUNCTION ${governance_schema}.classify_compartment(v STRING)
+RETURNS STRING
+COMMENT 'uc_traces compartment of one text: the first matching restricted-compartment rule, else general.'
+RETURN CASE
+  ${compartment_cases}
+  ELSE 'general'
+END
+
+-- statement: function_classify_sensitivity
+CREATE OR REPLACE FUNCTION ${governance_schema}.classify_sensitivity(v STRING)
+RETURNS STRING
+COMMENT 'uc_traces sensitivity of one text: restricted when it carries private-key material, else ordinary.'
+RETURN CASE
+  WHEN v RLIKE r'(?i)-----BEGIN [^-\r\n]*PRIVATE KEY-----' THEN 'restricted'
+  ELSE 'ordinary'
+END
+
+-- statement: function_scrub_credentials
+CREATE OR REPLACE FUNCTION ${governance_schema}.scrub_credentials(v STRING)
+RETURNS STRING
+COMMENT 'uc_traces inline credential scrubbing (display text).'
+RETURN CASE
+  WHEN v IS NULL THEN NULL
+  WHEN v RLIKE r'(?i)-----BEGIN [^-\r\n]*PRIVATE KEY-----|\\(?:u[0-9a-f]{4}|x[0-9a-f]{2})'
+    THEN '[REDACTED ENCODED OR KEY MATERIAL]'
+  WHEN v RLIKE r'[\r\n]|\\[\x22nrt\\]'
+   AND v RLIKE r'(?i)bearer|password|passwd|\bpwd\b|client[-_]?secret|api[-_]?key|access[-_]?token|refresh[-_]?token|secret[-_]?key|private[-_]?key|authorization|\b[a-z_][a-z0-9_]*[ \t]*='
+    THEN '[REDACTED CREDENTIAL-BEARING FIELD]'
+  ELSE regexp_replace(
+    regexp_replace(
+      regexp_replace(
+        v,
+        r'(?im)(?:\b(?:password|passwd|pwd|client[-_]?secret|api[-_]?key|access[-_]?token|refresh[-_]?token|secret[-_]?key|private[-_]?key|authorization)\b[\x22\x27]?[ \t]*[:=]|\b[a-z_][a-z0-9_]*[ \t]*=)[^\r\n]*',
+        '[REDACTED ASSIGNMENT]'),
+      r'(?i)\bbearer[ \t]+[a-z0-9._~+/=-]+',
+      'Bearer [REDACTED]'),
+    r'(?i)\b(?:dapi[0-9a-f]{16,}|sk-[a-z0-9_-]{10,}|gh[pousr]_[a-z0-9_]{10,}|github_pat_[a-z0-9_]{10,}|xox[baprs]-[a-z0-9-]{8,}|(?:AKIA|ASIA)[a-z0-9]{16})\b',
+    '[REDACTED TOKEN]')
+END
+
+-- statement: function_redact_paths
+CREATE OR REPLACE FUNCTION ${governance_schema}.redact_paths(v STRING)
+RETURNS STRING
+COMMENT 'uc_traces coach redaction of home-directory paths and e-mail addresses.'
+RETURN regexp_replace(
+  regexp_replace(v, r'(?i)(?:/(?:users|home)/|/root/|~/|[a-z]:[\\/]+users[\\/]+)[^\r\n\x22\x27,;)}\]]+', '[HOME_PATH]'),
+  r'(?i)\b[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}\b', '[EMAIL]')
+
+-- statement: function_mask_text
+CREATE OR REPLACE FUNCTION ${governance_schema}.mask_text(v STRING)
+RETURNS STRING
+COMMENT 'uc_traces mask for free-form STRING columns.'
+RETURN CASE ${governance_schema}.audience()
+  WHEN 'admin' THEN v
+  WHEN 'coach' THEN ${governance_schema}.redact_paths(${governance_schema}.scrub_credentials(v))
+  ELSE ${governance_schema}.scrub_credentials(v)
+END
+
+-- statement: function_mask_attributes
+CREATE OR REPLACE FUNCTION ${governance_schema}.mask_attributes(v VARIANT)
+RETURNS VARIANT
+COMMENT 'uc_traces mask for attribute VARIANTs: classified keys only, payload keys replaced for coaches.'
+RETURN CASE
+  WHEN v IS NULL OR ${governance_schema}.audience() = 'admin' THEN v
+  WHEN ${governance_schema}.audience() = 'coach' THEN parse_json(to_json(transform_values(
+    map_filter(from_json(to_json(v), 'MAP<STRING,STRING>'), (k, x) -> array_contains(${attribute_allowlist}, k)),
+    (k, x) -> CASE WHEN array_contains(${payload_attribute_keys}, k) THEN '[MASKED FOR COACHING]'
+                   ELSE ${governance_schema}.redact_paths(${governance_schema}.scrub_credentials(x)) END)))
+  ELSE parse_json(to_json(transform_values(
+    map_filter(from_json(to_json(v), 'MAP<STRING,STRING>'), (k, x) -> array_contains(${attribute_allowlist}, k)),
+    (k, x) -> ${governance_schema}.scrub_credentials(x))))
+END
+
+-- statement: function_mask_log_body
+CREATE OR REPLACE FUNCTION ${governance_schema}.mask_log_body(v VARIANT)
+RETURNS VARIANT
+COMMENT 'uc_traces mask for log bodies: free-form by definition, never shown to coaches.'
+RETURN CASE
+  WHEN v IS NULL OR ${governance_schema}.audience() = 'admin' THEN v
+  WHEN ${governance_schema}.audience() = 'coach' THEN CAST('[MASKED FOR COACHING]' AS VARIANT)
+  ELSE CAST(${governance_schema}.scrub_credentials(CAST(v AS STRING)) AS VARIANT)
+END
+
+-- statement: function_mask_events
+CREATE OR REPLACE FUNCTION ${governance_schema}.mask_events(v ${events_type})
+RETURNS ${events_type}
+COMMENT 'uc_traces mask for span events.'
+RETURN CASE
+  WHEN v IS NULL OR ${governance_schema}.audience() = 'admin' THEN v
+  ELSE transform(v, e -> named_struct(
+    'time_unix_nano', e.time_unix_nano,
+    'name', ${governance_schema}.mask_text(e.name),
+    'attributes', ${governance_schema}.mask_attributes(e.attributes),
+    'dropped_attributes_count', e.dropped_attributes_count))
+END
+
+-- statement: function_mask_links
+CREATE OR REPLACE FUNCTION ${governance_schema}.mask_links(v ${links_type})
+RETURNS ${links_type}
+COMMENT 'uc_traces mask for span links.'
+RETURN CASE
+  WHEN v IS NULL OR ${governance_schema}.audience() = 'admin' THEN v
+  ELSE transform(v, l -> named_struct(
+    'trace_id', l.trace_id,
+    'span_id', l.span_id,
+    'trace_state', ${governance_schema}.mask_text(l.trace_state),
+    'attributes', ${governance_schema}.mask_attributes(l.attributes),
+    'dropped_attributes_count', l.dropped_attributes_count,
+    'flags', l.flags))
+END
+
+-- statement: function_mask_status
+CREATE OR REPLACE FUNCTION ${governance_schema}.mask_status(v ${status_type})
+RETURNS ${status_type}
+COMMENT 'uc_traces mask for span status (the message is free-form).'
+RETURN CASE
+  WHEN v IS NULL OR ${governance_schema}.audience() = 'admin' THEN v
+  ELSE named_struct('message', ${governance_schema}.mask_text(v.message), 'code', v.code)
+END
+
+-- statement: function_mask_resource
+CREATE OR REPLACE FUNCTION ${governance_schema}.mask_resource(v ${resource_type})
+RETURNS ${resource_type}
+COMMENT 'uc_traces mask for OTel resources.'
+RETURN CASE
+  WHEN v IS NULL OR ${governance_schema}.audience() = 'admin' THEN v
+  ELSE named_struct('attributes', ${governance_schema}.mask_attributes(v.attributes),
+                    'dropped_attributes_count', v.dropped_attributes_count)
+END
+
+-- statement: function_mask_scope
+CREATE OR REPLACE FUNCTION ${governance_schema}.mask_scope(v ${scope_type})
+RETURNS ${scope_type}
+COMMENT 'uc_traces mask for instrumentation scopes.'
+RETURN CASE
+  WHEN v IS NULL OR ${governance_schema}.audience() = 'admin' THEN v
+  ELSE named_struct('name', ${governance_schema}.mask_text(v.name),
+                    'version', ${governance_schema}.mask_text(v.version),
+                    'attributes', ${governance_schema}.mask_attributes(v.attributes),
+                    'dropped_attributes_count', v.dropped_attributes_count)
+END
+
+-- statement: check_classifier_and_scrubber_acceptance
+SELECT
+  assert_true(instr(${governance_schema}.scrub_credentials('Bearer fixture.token-value'), 'fixture.token-value') = 0, 'SCRUB_BEARER') AS bearer,
+  assert_true(instr(${governance_schema}.scrub_credentials('{"client_secret":"fixture two words"}'), 'two words') = 0, 'SCRUB_QUOTED_ASSIGNMENT') AS quoted,
+  assert_true(instr(${governance_schema}.scrub_credentials('export ORDINARY_NAME=fixture-value'), 'fixture-value') = 0, 'SCRUB_DOTENV') AS dotenv,
+  assert_true(instr(${governance_schema}.redact_paths('/Users/example/private/work'), '/Users/example') = 0, 'REDACT_HOME') AS home,
+  assert_true(${governance_schema}.classify_sensitivity('-----BEGIN EXAMPLE PRIVATE KEY-----') = 'restricted', 'SENSITIVITY_KEY_MATERIAL') AS key_material,
+  assert_true(${governance_schema}.classify_sensitivity('/repo/src/main.py') = 'ordinary', 'SENSITIVITY_ORDINARY') AS ordinary,
+  assert_true(${governance_schema}.classify_compartment('') = 'general', 'COMPARTMENT_RULE_MATCHES_EVERYTHING') AS general

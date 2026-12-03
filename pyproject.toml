@@ -1,0 +1,12 @@
+[project]
+name = "uc-traces"
+version = "0.2.0"
+description = "Unity Catalog ABAC for Zerobus OTLP v2 agent telemetry: audience, compartment, sensitivity and release state (Terraform reference)."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+# Every script, both Terraform helpers and the whole offline suite run on the standard library alone.
+dependencies = []
+
+[tool.uv]
+package = false

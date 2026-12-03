@@ -1,0 +1,30 @@
+-- Source alias -> account principal. Terraform owns these rows; the data values are bound as named
+-- parameters (:source_namespace, :alias_N, :principal_N), never spliced into the SQL text.
+-- One MERGE is one Delta transaction: changed principals update, removed aliases are disabled, and the
+-- row filter reads the table on every query, so identity changes apply without replaying any span.
+
+-- statement: identity_mapping_reconcile
+MERGE INTO ${identity_mapping_table} AS dst
+USING (
+  SELECT * FROM VALUES
+    ${mapping_rows}
+  AS v(source_namespace, source_author_key, account_principal)
+) AS src
+ON dst.source_namespace = src.source_namespace AND dst.source_author_key = src.source_author_key
+WHEN MATCHED AND (dst.account_principal <> src.account_principal OR NOT dst.enabled) THEN
+  UPDATE SET account_principal = src.account_principal, enabled = true
+WHEN NOT MATCHED THEN
+  INSERT (source_namespace, source_author_key, account_principal, enabled)
+  VALUES (src.source_namespace, src.source_author_key, src.account_principal, true)
+WHEN NOT MATCHED BY SOURCE AND dst.source_namespace = :source_namespace AND dst.enabled THEN
+  UPDATE SET enabled = false
+
+-- statement: check_identity_mapping_unambiguous
+SELECT assert_true(count(*) = 0, 'IDENTITY_MAPPING_AMBIGUOUS') AS ok
+FROM (
+  SELECT source_namespace, source_author_key AS k FROM ${identity_mapping_table}
+  WHERE enabled GROUP BY source_namespace, source_author_key HAVING count(*) > 1
+  UNION ALL
+  SELECT source_namespace, lower(account_principal) AS k FROM ${identity_mapping_table}
+  WHERE enabled GROUP BY source_namespace, lower(account_principal) HAVING count(*) > 1
+)

@@ -1,0 +1,14 @@
+-- Rendered once per mask class. A column carries exactly one class tag, so exactly one mask policy matches
+-- it, and that policy's function takes and returns the column's exact physical type.
+
+-- statement: policy_mask_${mask_class}
+CREATE OR REPLACE POLICY ${policy_prefix}_mask_${mask_class}
+ON SCHEMA ${telemetry_schema}
+COMMENT 'uc_traces: the one column mask of class ${mask_class}.'
+COLUMN MASK ${governance_schema}.mask_${mask_class}
+TO ${reader_principals}
+EXCEPT ${exempt_principals}
+FOR TABLES
+WHEN has_tag_value('${table_tag}', 'trace_keyed')
+MATCH COLUMNS has_tag_value('${column_tag}', '${mask_class}') AS c
+ON COLUMN c

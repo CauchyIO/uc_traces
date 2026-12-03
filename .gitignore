@@ -1,0 +1,34 @@
+# Terraform working data, state, plans and local overrides
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+
+# Offline bootstrap (provider mirror) and Python environments
+.offline
+.venv/
+__pycache__/
+*.pyc
+
+# Private inputs and raw telemetry: never commit these
+.databrickscfg
+.env
+.env.*
+*.pem
+*.session.jsonl
+*.checkpoint.json
+*.duckdb
+*.sqlite
+*.db
+*.lock
+!.terraform.lock.hcl

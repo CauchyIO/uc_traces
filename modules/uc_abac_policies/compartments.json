@@ -1,0 +1,7 @@
+{
+  "_comment": "Default restricted-compartment rules: compartment -> regular expression, tried in compartment-name order. The first match labels a trace; anything else is `general`. Equal to DEFAULT_COMPARTMENT_RULES in scripts/trace_contract.py (a test pins the two). Override with var.compartment_rules.",
+  "rules": {
+    "personal": "(?i)scope[\\s\\x22\\x27\\\\:=_-]*private",
+    "secrets": "(?i)(?:^|[/\\\\\\s\\x22\\x27])(?:\\.env(?:$|[^a-z0-9])|\\.ssh(?:$|[/\\\\])|\\.aws[/\\\\]credentials|id_(?:rsa|ed25519)(?:$|[^a-z0-9])|(?:secrets?|credentials?)(?:$|[./\\\\_-])|[^/\\\\\\s\\x22\\x27]*\\.(?:pem|pfx|p12)(?:$|[^a-z0-9]))"
+  }
+}

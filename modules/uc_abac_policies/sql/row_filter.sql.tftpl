@@ -1,0 +1,49 @@
+-- Audience, and the one row filter of every trace-keyed table in the telemetry schema.
+--
+--   audience()        admin, else coach, else owner. The ingest principal never gets here: every policy
+--                     lists it under EXCEPT.
+--   can_read_trace()  An admin reads every trace. Anyone else needs exactly one ledger row for the trace
+--                     in this destination that is general (compartment), ordinary (sensitivity) and
+--                     published (release state), owned through exactly one enabled identity mapping. A
+--                     coach then reads it; an owner only when that mapping names session_user().
+--
+-- Anything missing, ambiguous, NULL or outside the vocabulary denies. The two lookups live in the
+-- governance schema, outside the policy scope, and carry no policy of their own (nested policies are
+-- rejected).
+
+-- statement: function_audience
+CREATE OR REPLACE FUNCTION ${governance_schema}.audience()
+RETURNS STRING
+COMMENT 'uc_traces audience of the current reader: admin, else coach, else owner.'
+RETURN CASE
+  WHEN is_account_group_member(${admin_group_literal}) THEN 'admin'
+  WHEN is_account_group_member(${coach_group_literal}) THEN 'coach'
+  ELSE 'owner'
+END
+
+-- statement: function_can_read_trace
+CREATE OR REPLACE FUNCTION ${governance_schema}.can_read_trace(p_trace_id STRING)
+RETURNS BOOLEAN
+COMMENT 'uc_traces row filter: admin, else a general, ordinary, published trace read by a coach or its owner.'
+RETURN
+  ${governance_schema}.audience() = 'admin'
+  OR coalesce((
+    SELECT CASE
+             WHEN count(*) = 1
+              AND count_if(m.enabled
+                           AND a.compartment = 'general'
+                           AND a.sensitivity = 'ordinary'
+                           AND a.release_state = 'published') = 1
+             THEN ${governance_schema}.audience() = 'coach'
+               OR max(lower(m.account_principal)) = lower(session_user())
+           END
+    FROM ${trace_access_table} AS a
+    LEFT JOIN ${identity_mapping_table} AS m
+      ON m.source_namespace = a.source_namespace AND m.source_author_key = a.source_author_key AND m.enabled
+    WHERE a.otel_trace_id = p_trace_id AND a.destination_prefix = ${destination_prefix_literal}
+  ), false)
+
+-- statement: check_row_filter_fails_closed
+SELECT assert_true(
+  ${governance_schema}.audience() = 'admin' OR NOT ${governance_schema}.can_read_trace('trace-that-does-not-exist'),
+  'ROW_FILTER_FAILS_OPEN') AS unknown_trace_is_denied

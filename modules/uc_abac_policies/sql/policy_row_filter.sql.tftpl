@@ -1,0 +1,14 @@
+-- The one row filter on the telemetry schema: every table tagged trace_keyed is filtered on its trace_id
+-- column. Only the trusted ingest principal is exempt; the admin override lives inside the function.
+
+-- statement: policy_trace_visibility
+CREATE OR REPLACE POLICY ${policy_prefix}_trace_visibility
+ON SCHEMA ${telemetry_schema}
+COMMENT 'uc_traces: audience, compartment, sensitivity and release state decide which traces a reader sees.'
+ROW FILTER ${governance_schema}.can_read_trace
+TO ${reader_principals}
+EXCEPT ${exempt_principals}
+FOR TABLES
+WHEN has_tag_value('${table_tag}', 'trace_keyed')
+MATCH COLUMNS has_tag_value('${column_tag}', 'trace_id') AS tid
+USING COLUMNS (tid)

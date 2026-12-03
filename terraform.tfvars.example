@@ -1,0 +1,43 @@
+# Copy to terraform.tfvars (gitignored, loaded automatically) and replace the placeholders.
+
+# Optional CLI profile for the provider and policy_ddl.py. It names a local ~/.databrickscfg entry; it is not a
+# person and not a principal. Null uses unified authentication from the environment (DATABRICKS_HOST + OAuth/SP).
+databricks_profile = null
+
+# otel_traces.telemetry.agent_otel_{spans,logs,metrics}; the lookups live in otel_traces.governance.
+catalog_name           = "otel_traces"
+schema_name            = "telemetry"
+governance_schema_name = "governance"
+table_prefix           = "agent"
+# catalog_storage_root = "abfss://<container>@<storage-account>.dfs.core.windows.net/<path>"  # null = metastore default
+
+# An existing warehouse, read by ID. Every reader needs CAN USE on it (granted outside this configuration).
+sql_warehouse_id = "0123456789abcdef"
+
+# Axis 1, audience. An owner is keyed by the alias the source recorded (for user.email alice@example.com the
+# loader records "alice") and resolves to the account principal session_user() returns.
+source_namespace = "claude_code"
+owner_principals = {
+  alice = "alice@example.com"
+  bob   = "bob@example.com"
+  carol = "carol@example.com"
+}
+coach_group      = "trace_coach"
+admin_group      = "trace_admin"
+ingest_principal = "00000000-0000-0000-0000-000000000000" # service principal application ID
+
+# Axis 2, compartment. Null keeps the generic defaults (personal: an explicit scope:private marker; secrets:
+# secret-bearing file paths). A map replaces them, so repeat the defaults you want to keep.
+# compartment_rules = {
+#   executive = "(?i)board[\\s_-]*(?:pack|minutes)"
+#   personal  = "(?i)scope[\\s\\x22\\x27\\\\:=_-]*private"
+# }
+
+# Axis 3, payload classes: which attribute keys exist and how sensitive each is.
+coverage_profile = "claude_code" # or "mlflow"
+
+# Account-level governed tag keys become uc_traces_scope, uc_traces_class and uc_traces_sensitivity.
+tag_namespace       = "uc_traces"
+manage_tag_policies = true
+
+force_destroy = false
