@@ -161,7 +161,7 @@ resource "databricks_entity_tag_assignment" "admin_only" {
   tag_key     = local.tag_keys.scope
   tag_value   = "admin_only"
 
-  depends_on = [databricks_tag_policy.scope]
+  depends_on = [databricks_tag_policy.scope, data.external.columns]
 }
 
 resource "databricks_entity_tag_assignment" "column_class" {
